@@ -1,6 +1,6 @@
-# узел: meridian/so2_mobile_menu_ui
+# узел: meridian/so2_mobile_menu_verified
 # deps: kivy==2.3.0, requests==2.32.3, urllib3==2.2.3
-# параметры: сохранить как main.py рядом с so2_scanner_state.json и buildozer.spec
+# параметры: сохранить как main.py рядом с buildozer.spec
 
 import json
 import os
@@ -38,12 +38,12 @@ COL_TEXT = (0.945, 0.961, 0.976, 1)     # #F1F5F9
 
 def style_card(widget, bg_color=COL_CARD, border_color=COL_BORDER, radius=14):
     with widget.canvas.before:
-        widget._bg_color = Color(*bg_color)
-        widget._bg_rect = RoundedRectangle(
+        bg_col = Color(*bg_color)
+        bg_rect = RoundedRectangle(
             pos=widget.pos, size=widget.size, radius=[dp(radius)]
         )
-        widget._bd_color = Color(*border_color)
-        widget._bd_line = Line(
+        bd_col = Color(*border_color)
+        bd_line = Line(
             rounded_rectangle=(
                 widget.x,
                 widget.y,
@@ -53,11 +53,15 @@ def style_card(widget, bg_color=COL_CARD, border_color=COL_BORDER, radius=14):
             ),
             width=dp(1),
         )
+    widget._card_bg_col = bg_col
+    widget._card_bg_rect = bg_rect
+    widget._card_bd_col = bd_col
+    widget._card_bd_line = bd_line
 
     def _sync(inst, _val):
-        inst._bg_rect.pos = inst.pos
-        inst._bg_rect.size = inst.size
-        inst._bd_line.rounded_rectangle = (
+        inst._card_bg_rect.pos = inst.pos
+        inst._card_bg_rect.size = inst.size
+        inst._card_bd_line.rounded_rectangle = (
             inst.x,
             inst.y,
             inst.width,
@@ -77,7 +81,7 @@ class StyledInput(TextInput):
         kwargs.setdefault("foreground_color", COL_TEXT)
         kwargs.setdefault("hint_text_color", COL_MUTED)
         kwargs.setdefault("cursor_color", COL_ACCENT)
-        kwargs.setdefault("padding", [dp(12), dp(11), dp(12), dp(10)])
+        kwargs.setdefault("padding", [dp(10), dp(10), dp(10), dp(10)])
         kwargs.setdefault("font_size", dp(14))
         super().__init__(**kwargs)
         with self.canvas.after:
@@ -103,14 +107,20 @@ class ActionButton(Button):
         kwargs.setdefault("background_color", (0, 0, 0, 0))
         kwargs.setdefault("color", text_color)
         kwargs.setdefault("bold", True)
-        kwargs.setdefault("font_size", dp(14))
+        kwargs.setdefault("font_size", dp(13))
         super().__init__(**kwargs)
         self._fill = fill_color
         self._text_color = text_color
         with self.canvas.before:
             self._col = Color(*self._fill)
             self._rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(12)])
-        self.bind(pos=self._sync, size=self._sync, state=self._sync_state, disabled=self._sync_state)
+        self.bind(
+            pos=self._sync,
+            size=self._sync,
+            state=self._sync_state,
+            disabled=self._sync_state,
+        )
+        self._sync_state(self, None)
 
     def _sync(self, *_args):
         self._rect.pos = self.pos
@@ -183,13 +193,19 @@ class LatestIDScanner:
         if isinstance(data, dict):
             if data.get("exists") is False or data.get("found") is False or data.get("error"):
                 return False, str(data)[:120]
-            if data.get("exists") is True or data.get("found") is True or "id" in data or "uid" in data or "nickname" in data:
+            if (
+                data.get("exists") is True
+                or data.get("found") is True
+                or "id" in data
+                or "uid" in data
+                or "nickname" in data
+            ):
                 return True, str(data)[:160]
         return bool(data), str(data)[:160]
 
     def _run(self) -> None:
         session = requests.Session()
-        session.headers.update({"User-Agent": "Meridian-IDScanner/1.2"})
+        session.headers.update({"User-Agent": "Meridian-IDScanner/1.3"})
         candidate = self.current_id
         current_step = self.step
 
@@ -222,50 +238,58 @@ class LatestIDScanner:
 
 class MobileScannerMenu(BoxLayout):
     def __init__(self, **kwargs):
-        super().__init__(orientation="vertical", padding=[dp(14), dp(14), dp(14), dp(14)], spacing=dp(12), **kwargs)
+        super().__init__(
+            orientation="vertical",
+            padding=[dp(14), dp(14), dp(14), dp(14)],
+            spacing=dp(10),
+            **kwargs,
+        )
         self.scanner: LatestIDScanner | None = None
 
         saved_id = ""
         if STATE_FILE.exists():
             try:
-                saved_id = str(json.loads(STATE_FILE.read_text(encoding="utf-8")).get("last_valid_id", ""))
+                raw = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and raw.get("last_valid_id") is not None:
+                    saved_id = str(raw["last_valid_id"])
             except (OSError, ValueError):
                 saved_id = ""
 
         # Шапка
-        header = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(42))
+        header = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(44), spacing=dp(8))
         title_box = BoxLayout(orientation="vertical")
-        title_box.add_widget(
-            Label(
-                text="SO2 ID SCANNER",
-                font_size=dp(19),
-                bold=True,
-                color=COL_TEXT,
-                halign="left",
-                valign="middle",
-                text_size=(dp(240), None),
-            )
+        self.lbl_title = Label(
+            text="SO2 ID SCANNER",
+            font_size=dp(18),
+            bold=True,
+            color=COL_TEXT,
+            halign="left",
+            valign="middle",
         )
-        title_box.add_widget(
-            Label(
-                text="MERIDIAN // MOBILE CONSOLE",
-                font_size=dp(11),
-                color=COL_MUTED,
-                halign="left",
-                valign="middle",
-                text_size=(dp(240), None),
-            )
+        self.lbl_subtitle = Label(
+            text="MERIDIAN // MOBILE CONSOLE",
+            font_size=dp(10),
+            color=COL_MUTED,
+            halign="left",
+            valign="middle",
         )
+        self.lbl_title.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
+        self.lbl_subtitle.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
+        title_box.add_widget(self.lbl_title)
+        title_box.add_widget(self.lbl_subtitle)
         header.add_widget(title_box)
 
         self.badge = Label(
             text="IDLE",
             size_hint=(None, None),
-            size=(dp(76), dp(28)),
+            size=(dp(76), dp(30)),
             font_size=dp(11),
             bold=True,
             color=COL_MUTED,
+            halign="center",
+            valign="middle",
         )
+        self.badge.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
         style_card(self.badge, bg_color=COL_INPUT, border_color=COL_BORDER, radius=8)
         header.add_widget(self.badge)
         self.add_widget(header)
@@ -273,44 +297,43 @@ class MobileScannerMenu(BoxLayout):
         # Главная карточка с последним найденным ID
         hero_card = BoxLayout(
             orientation="vertical",
-            padding=[dp(14), dp(12), dp(14), dp(12)],
-            spacing=dp(4),
+            padding=[dp(14), dp(10), dp(14), dp(10)],
+            spacing=dp(2),
             size_hint_y=None,
-            height=dp(96),
+            height=dp(90),
         )
         style_card(hero_card, bg_color=COL_CARD, border_color=COL_ACCENT, radius=14)
-        hero_card.add_widget(
-            Label(
-                text="ПОСЛЕДНИЙ НАЙДЕННЫЙ ID",
-                font_size=dp(11),
-                bold=True,
-                color=COL_ACCENT,
-                halign="left",
-                valign="middle",
-                size_hint_y=None,
-                height=dp(18),
-                text_size=(dp(320), None),
-            )
+        self.lbl_hero_cap = Label(
+            text="ПОСЛЕДНИЙ НАЙДЕННЫЙ ID",
+            font_size=dp(11),
+            bold=True,
+            color=COL_ACCENT,
+            halign="left",
+            valign="middle",
+            size_hint_y=None,
+            height=dp(18),
         )
         self.lbl_latest = Label(
-            text=saved_id if saved_id else "—",
-            font_size=dp(28),
+            text=saved_id if saved_id else "-",
+            font_size=dp(26),
             bold=True,
             color=COL_TEXT,
             halign="left",
             valign="middle",
-            text_size=(dp(320), None),
         )
+        self.lbl_hero_cap.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
+        self.lbl_latest.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
+        hero_card.add_widget(self.lbl_hero_cap)
         hero_card.add_widget(self.lbl_latest)
         self.add_widget(hero_card)
 
         # Карточка параметров
         cfg_card = BoxLayout(
             orientation="vertical",
-            padding=[dp(12), dp(12), dp(12), dp(12)],
+            padding=[dp(12), dp(10), dp(12), dp(10)],
             spacing=dp(8),
             size_hint_y=None,
-            height=dp(146),
+            height=dp(142),
         )
         style_card(cfg_card, bg_color=COL_CARD, border_color=COL_BORDER, radius=14)
 
@@ -318,11 +341,11 @@ class MobileScannerMenu(BoxLayout):
             text=DEFAULT_API_URL,
             hint_text="API URL (https://...)",
             size_hint_y=None,
-            height=dp(44),
+            height=dp(42),
         )
         cfg_card.add_widget(self.api_input)
 
-        grid = GridLayout(cols=3, spacing=dp(8), size_hint_y=None, height=dp(44))
+        grid = GridLayout(cols=3, spacing=dp(8), size_hint_y=None, height=dp(42))
         self.start_id_input = StyledInput(text=saved_id, hint_text="Старт ID")
         self.step_input = StyledInput(text="100", hint_text="Шаг")
         self.interval_input = StyledInput(text="1.5", hint_text="Пауза (с)")
@@ -332,20 +355,20 @@ class MobileScannerMenu(BoxLayout):
         cfg_card.add_widget(grid)
 
         self.lbl_hint = Label(
-            text="Заполните API URL и стартовый ID перед запуском",
+            text="Укажите API URL и стартовый ID перед запуском",
             font_size=dp(11),
             color=COL_MUTED,
             halign="left",
             valign="middle",
             size_hint_y=None,
             height=dp(18),
-            text_size=(dp(320), None),
         )
+        self.lbl_hint.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
         cfg_card.add_widget(self.lbl_hint)
         self.add_widget(cfg_card)
 
         # Кнопки управления
-        btn_row = BoxLayout(orientation="horizontal", spacing=dp(10), size_hint_y=None, height=dp(48))
+        btn_row = BoxLayout(orientation="horizontal", spacing=dp(8), size_hint_y=None, height=dp(46))
         self.btn_start = ActionButton(text="ЗАПУСК", fill_color=COL_SUCCESS, text_color=COL_BG)
         self.btn_stop = ActionButton(text="СТОП", fill_color=COL_DANGER, text_color=COL_TEXT, disabled=True)
         self.btn_clear = ActionButton(text="ОЧИСТИТЬ", fill_color=COL_CARD, text_color=COL_TEXT)
@@ -368,19 +391,18 @@ class MobileScannerMenu(BoxLayout):
             size_hint=(1, 1),
         )
         style_card(log_card, bg_color=COL_CARD, border_color=COL_BORDER, radius=14)
-        log_card.add_widget(
-            Label(
-                text="ЖУРНАЛ СКАНИРОВАНИЯ",
-                font_size=dp(11),
-                bold=True,
-                color=COL_MUTED,
-                halign="left",
-                valign="middle",
-                size_hint_y=None,
-                height=dp(18),
-                text_size=(dp(320), None),
-            )
+        self.lbl_log_hdr = Label(
+            text="ЖУРНАЛ СКАНИРОВАНИЯ",
+            font_size=dp(11),
+            bold=True,
+            color=COL_MUTED,
+            halign="left",
+            valign="middle",
+            size_hint_y=None,
+            height=dp(18),
         )
+        self.lbl_log_hdr.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
+        log_card.add_widget(self.lbl_log_hdr)
 
         self.lbl_log = Label(
             text="",
@@ -391,21 +413,18 @@ class MobileScannerMenu(BoxLayout):
             valign="top",
         )
         self.lbl_log.bind(texture_size=self._sync_log_height)
-        self.bind(width=self._sync_log_width)
 
         scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
+        scroll.bind(width=self._sync_scroll_width)
         scroll.add_widget(self.lbl_log)
         log_card.add_widget(scroll)
         self.add_widget(log_card)
 
-    def _sync_log_width(self, _inst, width):
-        w = max(dp(180), width - dp(48))
-        self.lbl_log.text_size = (w, None)
-        for lbl in (self.lbl_latest, self.lbl_hint):
-            lbl.text_size = (max(dp(180), width - dp(56)), None)
+    def _sync_scroll_width(self, scroll, width):
+        self.lbl_log.text_size = (max(dp(120), width - dp(8)), None)
 
     def _sync_log_height(self, _inst, value):
-        self.lbl_log.height = max(dp(80), value[1] + dp(12))
+        self.lbl_log.height = max(dp(60), value[1] + dp(12))
 
     def _log(self, line: str) -> None:
         lines = (self.lbl_log.text + "\n" + line).splitlines()[-150:] if self.lbl_log.text else [line]
@@ -414,7 +433,8 @@ class MobileScannerMenu(BoxLayout):
     def _set_badge(self, text: str, color):
         self.badge.text = text
         self.badge.color = color
-        self.badge._bd_color.rgba = color
+        if hasattr(self.badge, "_card_bd_col"):
+            self.badge._card_bd_col.rgba = color
 
     def on_start(self, _btn) -> None:
         url = self.api_input.text.strip()
@@ -427,7 +447,7 @@ class MobileScannerMenu(BoxLayout):
             step = int(self.step_input.text.strip())
             interval = float(self.interval_input.text.strip())
         except ValueError:
-            self.lbl_hint.text = "Ошибка: старт ID, шаг и пауза — только числа"
+            self.lbl_hint.text = "Ошибка: старт ID, шаг и пауза - только числа"
             self.lbl_hint.color = COL_DANGER
             return
 
@@ -487,4 +507,3 @@ class MeridianMobileApp(App):
 
 if __name__ == "__main__":
     MeridianMobileApp().run()
-    
