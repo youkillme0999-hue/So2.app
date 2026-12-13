@@ -5,16 +5,16 @@ package.domain = org.meridian
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas
 version = 1.0.0
-requirements = python3,kivy==2.3.0,requests==2.32.3,urllib3==2.2.3
+requirements = python3,kivy==2.3.0,requests==2.32.3,urllib3==2.2.3,idna,charset-normalizer,certifi
 orientation = portrait
 fullscreen = 0
 
 # Requests needs Android's INTERNET permission.
 android.permissions = INTERNET
-android.api = 35
+android.api = 33
 android.minapi = 23
 android.ndk_api = 23
-android.archs = arm64-v8a, armeabi-v7a
+android.archs = arm64-v8a
 android.accept_sdk_license = True
 
 [buildozer]
