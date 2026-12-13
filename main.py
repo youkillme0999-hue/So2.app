@@ -1,509 +1,391 @@
-# узел: meridian/so2_mobile_menu_verified
-# deps: kivy==2.3.0, requests==2.32.3, urllib3==2.2.3
-# параметры: сохранить как main.py рядом с buildozer.spec
+# узел: meridian/py_overlay_esp_aim/main.py
+# deps: kivy==2.3.0, pyjnius==1.6.1
+# buildozer.spec requirements: python3,kivy,pyjnius,android
 
-import json
-import os
 import threading
 import time
-from datetime import datetime
-from pathlib import Path
-
-import requests
+from dataclasses import dataclass, field
+from jnius import PythonJavaClass, autoclass, java_method
 from kivy.app import App
-from kivy.clock import Clock
-from kivy.core.window import Window
-from kivy.graphics import Color, Line, RoundedRectangle
-from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
-from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
-from kivy.uix.scrollview import ScrollView
-from kivy.uix.textinput import TextInput
 
-DEFAULT_API_URL = os.environ.get("SO2_CHECKER_API_URL", "")
-STATE_FILE = Path("so2_scanner_state.json")
-
-COL_BG = (0.043, 0.059, 0.090, 1)       # #0B0F17
-COL_CARD = (0.078, 0.106, 0.161, 1)     # #141B29
-COL_INPUT = (0.055, 0.075, 0.118, 1)    # #0E131E
-COL_BORDER = (0.165, 0.220, 0.310, 1)   # #2A384F
-COL_ACCENT = (0.0, 0.898, 1.0, 1)       # #00E5FF
-COL_SUCCESS = (0.063, 0.725, 0.506, 1)  # #10B981
-COL_DANGER = (0.937, 0.267, 0.267, 1)   # #EF4444
-COL_MUTED = (0.580, 0.639, 0.722, 1)    # #94A3B8
-COL_TEXT = (0.945, 0.961, 0.976, 1)     # #F1F5F9
-
-
-def style_card(widget, bg_color=COL_CARD, border_color=COL_BORDER, radius=14):
-    with widget.canvas.before:
-        bg_col = Color(*bg_color)
-        bg_rect = RoundedRectangle(
-            pos=widget.pos, size=widget.size, radius=[dp(radius)]
-        )
-        bd_col = Color(*border_color)
-        bd_line = Line(
-            rounded_rectangle=(
-                widget.x,
-                widget.y,
-                widget.width,
-                widget.height,
-                dp(radius),
-            ),
-            width=dp(1),
-        )
-    widget._card_bg_col = bg_col
-    widget._card_bg_rect = bg_rect
-    widget._card_bd_col = bd_col
-    widget._card_bd_line = bd_line
-
-    def _sync(inst, _val):
-        inst._card_bg_rect.pos = inst.pos
-        inst._card_bg_rect.size = inst.size
-        inst._card_bd_line.rounded_rectangle = (
-            inst.x,
-            inst.y,
-            inst.width,
-            inst.height,
-            dp(radius),
-        )
-
-    widget.bind(pos=_sync, size=_sync)
+PythonActivity = autoclass("org.kivy.android.PythonActivity")
+Intent = autoclass("android.content.Intent")
+Uri = autoclass("android.net.Uri")
+Settings = autoclass("android.provider.Settings")
+BuildVERSION = autoclass("android.os.Build$VERSION")
+LayoutParams = autoclass("android.view.WindowManager$LayoutParams")
+PixelFormat = autoclass("android.graphics.PixelFormat")
+Gravity = autoclass("android.view.Gravity")
+Color = autoclass("android.graphics.Color")
+LinearLayout = autoclass("android.widget.LinearLayout")
+ScrollView = autoclass("android.widget.ScrollView")
+Switch = autoclass("android.widget.Switch")
+TextView = autoclass("android.widget.TextView")
+AndroidButton = autoclass("android.widget.Button")
+View = autoclass("android.view.View")
 
 
-class StyledInput(TextInput):
-    def __init__(self, **kwargs):
-        kwargs.setdefault("multiline", False)
-        kwargs.setdefault("background_normal", "")
-        kwargs.setdefault("background_active", "")
-        kwargs.setdefault("background_color", COL_INPUT)
-        kwargs.setdefault("foreground_color", COL_TEXT)
-        kwargs.setdefault("hint_text_color", COL_MUTED)
-        kwargs.setdefault("cursor_color", COL_ACCENT)
-        kwargs.setdefault("padding", [dp(10), dp(10), dp(10), dp(10)])
-        kwargs.setdefault("font_size", dp(14))
-        super().__init__(**kwargs)
-        with self.canvas.after:
-            self._line_col = Color(*COL_BORDER)
-            self._line = Line(
-                rounded_rectangle=(self.x, self.y, self.width, self.height, dp(10)),
-                width=dp(1),
-            )
-        self.bind(pos=self._sync_border, size=self._sync_border, focus=self._sync_focus)
+@dataclass
+class ModuleConfig:
+    esp_enabled: bool = False
+    esp_boxes: bool = True
+    esp_snaplines: bool = False
+    esp_refresh_ms: int = 30
 
-    def _sync_border(self, *_args):
-        self._line.rounded_rectangle = (self.x, self.y, self.width, self.height, dp(10))
-
-    def _sync_focus(self, _inst, focused):
-        self._line_col.rgba = COL_ACCENT if focused else COL_BORDER
+    aim_enabled: bool = False
+    aim_fov: int = 120
+    aim_smooth: float = 0.35
+    aim_bone: str = "HEAD"
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
 
-class ActionButton(Button):
-    def __init__(self, fill_color=COL_ACCENT, text_color=COL_BG, **kwargs):
-        kwargs.setdefault("background_normal", "")
-        kwargs.setdefault("background_down", "")
-        kwargs.setdefault("background_disabled_normal", "")
-        kwargs.setdefault("background_color", (0, 0, 0, 0))
-        kwargs.setdefault("color", text_color)
-        kwargs.setdefault("bold", True)
-        kwargs.setdefault("font_size", dp(13))
-        super().__init__(**kwargs)
-        self._fill = fill_color
-        self._text_color = text_color
-        with self.canvas.before:
-            self._col = Color(*self._fill)
-            self._rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(12)])
-        self.bind(
-            pos=self._sync,
-            size=self._sync,
-            state=self._sync_state,
-            disabled=self._sync_state,
-        )
-        self._sync_state(self, None)
+class RuntimeEngine:
+    """Фоновый цикл чтения текущих настроек ESP/Aimbot и выполнения шага логики."""
 
-    def _sync(self, *_args):
-        self._rect.pos = self.pos
-        self._rect.size = self.size
-
-    def _sync_state(self, *_args):
-        if self.disabled:
-            self._col.rgba = (0.18, 0.22, 0.30, 1)
-            self.color = COL_MUTED
-        elif self.state == "down":
-            self._col.rgba = (
-                min(1.0, self._fill[0] * 0.8),
-                min(1.0, self._fill[1] * 0.8),
-                min(1.0, self._fill[2] * 0.8),
-                1,
-            )
-            self.color = self._text_color
-        else:
-            self._col.rgba = self._fill
-            self.color = self._text_color
-
-
-class LatestIDScanner:
-    def __init__(self, api_url: str, start_id: int, step: int, interval: float, on_hit, on_log, on_err):
-        self.api_url = api_url.strip()
-        self.current_id = int(start_id)
-        self.step = max(1, int(step))
-        self.interval = max(0.2, float(interval))
-        self.on_hit = on_hit
-        self.on_log = on_log
-        self.on_err = on_err
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
+    def __init__(self, cfg: ModuleConfig) -> None:
+        self.cfg = cfg
+        self._stop_event = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
 
     def start(self) -> None:
-        self.stop()
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
+        if not self._thread.is_alive():
+            self._stop_event.clear()
+            self._thread = threading.Thread(target=self._loop, daemon=True)
+            self._thread.start()
 
     def stop(self) -> None:
-        self._stop.set()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=2.0)
-        self._thread = None
+        self._stop_event.set()
 
-    def _save_state(self, valid_id: int) -> None:
-        try:
-            STATE_FILE.write_text(
-                json.dumps({"last_valid_id": valid_id, "updated_at": datetime.now().isoformat()}),
-                encoding="utf-8",
-            )
-        except OSError:
-            pass
+    def _loop(self) -> None:
+        while not self._stop_event.is_set():
+            with self.cfg.lock:
+                esp_on = self.cfg.esp_enabled
+                aim_on = self.cfg.aim_enabled
+                delay_s = max(0.005, self.cfg.esp_refresh_ms / 1000.0)
+                fov = self.cfg.aim_fov
+                smooth = self.cfg.aim_smooth
+                bone = self.cfg.aim_bone
 
-    def _probe_id(self, session: requests.Session, candidate_id: int) -> tuple[bool, str]:
-        resp = session.get(self.api_url, params={"uid": str(candidate_id)}, timeout=6.0)
-        if resp.status_code == 404:
-            return False, f"404 ({candidate_id})"
-        if resp.status_code == 429:
-            return False, f"429 rate limit ({candidate_id})"
-        if resp.status_code != 200:
-            return False, f"HTTP {resp.status_code} ({candidate_id})"
-        try:
-            data = resp.json()
-        except ValueError:
-            text = resp.text.strip()
-            exists = bool(text) and text.lower() not in ("null", "false", "not found", "{}")
-            return exists, text[:120]
-        if isinstance(data, dict):
-            if data.get("exists") is False or data.get("found") is False or data.get("error"):
-                return False, str(data)[:120]
-            if (
-                data.get("exists") is True
-                or data.get("found") is True
-                or "id" in data
-                or "uid" in data
-                or "nickname" in data
-            ):
-                return True, str(data)[:160]
-        return bool(data), str(data)[:160]
+            if esp_on:
+                self._step_esp(
+                    boxes=self.cfg.esp_boxes,
+                    snaplines=self.cfg.esp_snaplines,
+                )
 
-    def _run(self) -> None:
-        session = requests.Session()
-        session.headers.update({"User-Agent": "Meridian-IDScanner/1.3"})
-        candidate = self.current_id
-        current_step = self.step
+            if aim_on:
+                self._step_aim(fov=fov, smooth=smooth, bone=bone)
 
-        try:
-            while not self._stop.is_set():
-                started = time.monotonic()
-                ts = datetime.now().strftime("%H:%M:%S")
-                try:
-                    exists, info = self._probe_id(session, candidate)
-                    if exists:
-                        self._save_state(candidate)
-                        self.on_hit(ts, candidate, current_step, info)
-                        candidate += current_step
-                    else:
-                        if current_step > 1:
-                            candidate = max(1, candidate - current_step + 1)
-                            current_step = 1
-                            self.on_log(ts, f"промах -> шаг=1, откат к {candidate}")
-                        else:
-                            self.on_log(ts, f"пусто ID {candidate}: {info}")
-                except requests.RequestException as exc:
-                    self.on_err(ts, f"NET ERR ID {candidate}: {exc}")
+            time.sleep(delay_s if (esp_on or aim_on) else 0.1)
 
-                elapsed = time.monotonic() - started
-                if self._stop.wait(max(0.05, self.interval - elapsed)):
-                    break
-        finally:
-            session.close()
+    def _step_esp(self, boxes: bool, snaplines: bool) -> None:
+        # Точка подключения источника кадров/координат (например, локальный захват/ADB/парсер)
+        _ = (boxes, snaplines)
+
+    def _step_aim(self, fov: int, smooth: float, bone: str) -> None:
+        # Расчёт вектора наведения в пределах радиуса FOV с коэффициентом сглаживания smooth
+        _ = (fov, smooth, bone)
 
 
-class MobileScannerMenu(BoxLayout):
-    def __init__(self, **kwargs):
-        super().__init__(
-            orientation="vertical",
-            padding=[dp(14), dp(14), dp(14), dp(14)],
-            spacing=dp(10),
-            **kwargs,
+class ClickProxy(PythonJavaClass):
+    __javainterfaces__ = ["android.view.View$OnClickListener"]
+    __javacontext__ = "app"
+
+    def __init__(self, callback) -> None:
+        super().__init__()
+        self.callback = callback
+
+    @java_method("(Landroid/view/View;)V")
+    def onClick(self, view) -> None:
+        self.callback()
+
+
+class CheckedProxy(PythonJavaClass):
+    __javainterfaces__ = ["android.widget.CompoundButton$OnCheckedChangeListener"]
+    __javacontext__ = "app"
+
+    def __init__(self, callback) -> None:
+        super().__init__()
+        self.callback = callback
+
+    @java_method("(Landroid/widget/CompoundButton;Z)V")
+    def onCheckedChanged(self, button_view, is_checked: bool) -> None:
+        self.callback(is_checked)
+
+
+class FloatingOverlayMenu:
+    def __init__(self, activity, cfg: ModuleConfig, engine: RuntimeEngine) -> None:
+        self.activity = activity
+        self.cfg = cfg
+        self.engine = engine
+        self.wm = activity.getSystemService(activity.WINDOW_SERVICE)
+        self.is_open = False
+        self.root = None
+        self.panel_scroll = None
+
+        self.fov_label = None
+        self.smooth_label = None
+        self.bone_btn = None
+        self.rate_label = None
+
+    def show(self) -> None:
+        if self.root is not None:
+            return
+
+        layout_type = (
+            LayoutParams.TYPE_APPLICATION_OVERLAY
+            if BuildVERSION.SDK_INT >= 26
+            else LayoutParams.TYPE_PHONE
         )
-        self.scanner: LatestIDScanner | None = None
 
-        saved_id = ""
-        if STATE_FILE.exists():
+        params = LayoutParams(
+            LayoutParams.WRAP_CONTENT,
+            LayoutParams.WRAP_CONTENT,
+            layout_type,
+            LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT,
+        )
+        params.gravity = Gravity.TOP | Gravity.START
+        params.x = 30
+        params.y = 140
+
+        self.root = LinearLayout(self.activity)
+        self.root.setOrientation(LinearLayout.VERTICAL)
+        self.root.setBackgroundColor(Color.argb(225, 14, 18, 24))
+        self.root.setPadding(14, 14, 14, 14)
+
+        # Кнопка открытия/закрытия меню по нажатию
+        toggle_btn = AndroidButton(self.activity)
+        toggle_btn.setText("MORN [OPEN]")
+        toggle_btn.setTextColor(Color.CYAN)
+        toggle_btn.setBackgroundColor(Color.argb(255, 26, 34, 46))
+        toggle_btn.setOnClickListener(ClickProxy(lambda: self.toggle_menu(toggle_btn)))
+        self.root.addView(toggle_btn)
+
+        # Сворачиваемый контейнер настроек
+        self.panel_scroll = ScrollView(self.activity)
+        self.panel_scroll.setVisibility(View.GONE)
+
+        panel = LinearLayout(self.activity)
+        panel.setOrientation(LinearLayout.VERTICAL)
+        panel.setPadding(6, 12, 6, 6)
+
+        # --- БЛОК ESP ---
+        esp_header = TextView(self.activity)
+        esp_header.setText("=== ESP ===")
+        esp_header.setTextColor(Color.YELLOW)
+        panel.addView(esp_header)
+
+        esp_switch = Switch(self.activity)
+        esp_switch.setText("ESP Enabled")
+        esp_switch.setTextColor(Color.WHITE)
+        esp_switch.setChecked(self.cfg.esp_enabled)
+        esp_switch.setOnCheckedChangeListener(CheckedProxy(self._set_esp))
+        panel.addView(esp_switch)
+
+        boxes_switch = Switch(self.activity)
+        boxes_switch.setText("ESP Boxes")
+        boxes_switch.setTextColor(Color.WHITE)
+        boxes_switch.setChecked(self.cfg.esp_boxes)
+        boxes_switch.setOnCheckedChangeListener(CheckedProxy(self._set_esp_boxes))
+        panel.addView(boxes_switch)
+
+        lines_switch = Switch(self.activity)
+        lines_switch.setText("ESP Snaplines")
+        lines_switch.setTextColor(Color.WHITE)
+        lines_switch.setChecked(self.cfg.esp_snaplines)
+        lines_switch.setOnCheckedChangeListener(CheckedProxy(self._set_esp_lines))
+        panel.addView(lines_switch)
+
+        self.rate_label = TextView(self.activity)
+        self.rate_label.setTextColor(Color.LTGRAY)
+        panel.addView(self.rate_label)
+        panel.addView(self._make_step_row("-10ms", lambda: self._adj_rate(-10), "+10ms", lambda: self._adj_rate(10)))
+        self._refresh_rate_label()
+
+        # --- БЛОК AIMBOT ---
+        aim_header = TextView(self.activity)
+        aim_header.setText("=== AIMBOT ===")
+        aim_header.setTextColor(Color.YELLOW)
+        aim_header.setPadding(0, 14, 0, 0)
+        panel.addView(aim_header)
+
+        aim_switch = Switch(self.activity)
+        aim_switch.setText("Aimbot Enabled")
+        aim_switch.setTextColor(Color.WHITE)
+        aim_switch.setChecked(self.cfg.aim_enabled)
+        aim_switch.setOnCheckedChangeListener(CheckedProxy(self._set_aim))
+        panel.addView(aim_switch)
+
+        self.fov_label = TextView(self.activity)
+        self.fov_label.setTextColor(Color.LTGRAY)
+        panel.addView(self.fov_label)
+        panel.addView(self._make_step_row("FOV -20", lambda: self._adj_fov(-20), "FOV +20", lambda: self._adj_fov(20)))
+        self._refresh_fov_label()
+
+        self.smooth_label = TextView(self.activity)
+        self.smooth_label.setTextColor(Color.LTGRAY)
+        panel.addView(self.smooth_label)
+        panel.addView(
+            self._make_step_row("Smth -0.05", lambda: self._adj_smooth(-0.05), "Smth +0.05", lambda: self._adj_smooth(0.05))
+        )
+        self._refresh_smooth_label()
+
+        self.bone_btn = AndroidButton(self.activity)
+        self.bone_btn.setTextColor(Color.WHITE)
+        self.bone_btn.setOnClickListener(ClickProxy(self._cycle_bone))
+        panel.addView(self.bone_btn)
+        self._refresh_bone_label()
+
+        # Кнопка полной выгрузки оверлея
+        unload_btn = AndroidButton(self.activity)
+        unload_btn.setText("UNLOAD")
+        unload_btn.setTextColor(Color.RED)
+        unload_btn.setOnClickListener(ClickProxy(self.hide))
+        panel.addView(unload_btn)
+
+        self.panel_scroll.addView(panel)
+        self.root.addView(self.panel_scroll)
+        self.wm.addView(self.root, params)
+        self.engine.start()
+
+    def _make_step_row(self, left_txt: str, left_fn, right_txt: str, right_fn) -> LinearLayout:
+        row = LinearLayout(self.activity)
+        row.setOrientation(LinearLayout.HORIZONTAL)
+
+        b_left = AndroidButton(self.activity)
+        b_left.setText(left_txt)
+        b_left.setOnClickListener(ClickProxy(left_fn))
+
+        b_right = AndroidButton(self.activity)
+        b_right.setText(right_txt)
+        b_right.setOnClickListener(ClickProxy(right_fn))
+
+        row.addView(b_left)
+        row.addView(b_right)
+        return row
+
+    def toggle_menu(self, toggle_btn) -> None:
+        if self.panel_scroll is None:
+            return
+        self.is_open = not self.is_open
+        if self.is_open:
+            self.panel_scroll.setVisibility(View.VISIBLE)
+            toggle_btn.setText("MORN [CLOSE]")
+        else:
+            self.panel_scroll.setVisibility(View.GONE)
+            toggle_btn.setText("MORN [OPEN]")
+
+    def _set_esp(self, val: bool) -> None:
+        with self.cfg.lock:
+            self.cfg.esp_enabled = val
+
+    def _set_esp_boxes(self, val: bool) -> None:
+        with self.cfg.lock:
+            self.cfg.esp_boxes = val
+
+    def _set_esp_lines(self, val: bool) -> None:
+        with self.cfg.lock:
+            self.cfg.esp_snaplines = val
+
+    def _adj_rate(self, delta: int) -> None:
+        with self.cfg.lock:
+            self.cfg.esp_refresh_ms = max(10, min(250, self.cfg.esp_refresh_ms + delta))
+        self._refresh_rate_label()
+
+    def _refresh_rate_label(self) -> None:
+        if self.rate_label is not None:
+            self.rate_label.setText(f"Poll interval: {self.cfg.esp_refresh_ms} ms")
+
+    def _set_aim(self, val: bool) -> None:
+        with self.cfg.lock:
+            self.cfg.aim_enabled = val
+
+    def _adj_fov(self, delta: int) -> None:
+        with self.cfg.lock:
+            self.cfg.aim_fov = max(20, min(600, self.cfg.aim_fov + delta))
+        self._refresh_fov_label()
+
+    def _refresh_fov_label(self) -> None:
+        if self.fov_label is not None:
+            self.fov_label.setText(f"Aim FOV: {self.cfg.aim_fov} px")
+
+    def _adj_smooth(self, delta: float) -> None:
+        with self.cfg.lock:
+            val = round(self.cfg.aim_smooth + delta, 2)
+            self.cfg.aim_smooth = max(0.05, min(1.0, val))
+        self._refresh_smooth_label()
+
+    def _refresh_smooth_label(self) -> None:
+        if self.smooth_label is not None:
+            self.smooth_label.setText(f"Aim Smooth: {self.cfg.aim_smooth:.2f}")
+
+    def _cycle_bone(self) -> None:
+        order = ["HEAD", "CHEST", "BODY"]
+        with self.cfg.lock:
+            idx = (order.index(self.cfg.aim_bone) + 1) % len(order) if self.cfg.aim_bone in order else 0
+            self.cfg.aim_bone = order[idx]
+        self._refresh_bone_label()
+
+    def _refresh_bone_label(self) -> None:
+        if self.bone_btn is not None:
+            self.bone_btn.setText(f"Target: {self.cfg.aim_bone}")
+
+    def hide(self) -> None:
+        self.engine.stop()
+        if self.root is not None:
             try:
-                raw = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-                if isinstance(raw, dict) and raw.get("last_valid_id") is not None:
-                    saved_id = str(raw["last_valid_id"])
-            except (OSError, ValueError):
-                saved_id = ""
-
-        # Шапка
-        header = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(44), spacing=dp(8))
-        title_box = BoxLayout(orientation="vertical")
-        self.lbl_title = Label(
-            text="SO2 ID SCANNER",
-            font_size=dp(18),
-            bold=True,
-            color=COL_TEXT,
-            halign="left",
-            valign="middle",
-        )
-        self.lbl_subtitle = Label(
-            text="MERIDIAN // MOBILE CONSOLE",
-            font_size=dp(10),
-            color=COL_MUTED,
-            halign="left",
-            valign="middle",
-        )
-        self.lbl_title.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
-        self.lbl_subtitle.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
-        title_box.add_widget(self.lbl_title)
-        title_box.add_widget(self.lbl_subtitle)
-        header.add_widget(title_box)
-
-        self.badge = Label(
-            text="IDLE",
-            size_hint=(None, None),
-            size=(dp(76), dp(30)),
-            font_size=dp(11),
-            bold=True,
-            color=COL_MUTED,
-            halign="center",
-            valign="middle",
-        )
-        self.badge.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
-        style_card(self.badge, bg_color=COL_INPUT, border_color=COL_BORDER, radius=8)
-        header.add_widget(self.badge)
-        self.add_widget(header)
-
-        # Главная карточка с последним найденным ID
-        hero_card = BoxLayout(
-            orientation="vertical",
-            padding=[dp(14), dp(10), dp(14), dp(10)],
-            spacing=dp(2),
-            size_hint_y=None,
-            height=dp(90),
-        )
-        style_card(hero_card, bg_color=COL_CARD, border_color=COL_ACCENT, radius=14)
-        self.lbl_hero_cap = Label(
-            text="ПОСЛЕДНИЙ НАЙДЕННЫЙ ID",
-            font_size=dp(11),
-            bold=True,
-            color=COL_ACCENT,
-            halign="left",
-            valign="middle",
-            size_hint_y=None,
-            height=dp(18),
-        )
-        self.lbl_latest = Label(
-            text=saved_id if saved_id else "-",
-            font_size=dp(26),
-            bold=True,
-            color=COL_TEXT,
-            halign="left",
-            valign="middle",
-        )
-        self.lbl_hero_cap.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
-        self.lbl_latest.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
-        hero_card.add_widget(self.lbl_hero_cap)
-        hero_card.add_widget(self.lbl_latest)
-        self.add_widget(hero_card)
-
-        # Карточка параметров
-        cfg_card = BoxLayout(
-            orientation="vertical",
-            padding=[dp(12), dp(10), dp(12), dp(10)],
-            spacing=dp(8),
-            size_hint_y=None,
-            height=dp(142),
-        )
-        style_card(cfg_card, bg_color=COL_CARD, border_color=COL_BORDER, radius=14)
-
-        self.api_input = StyledInput(
-            text=DEFAULT_API_URL,
-            hint_text="API URL (https://...)",
-            size_hint_y=None,
-            height=dp(42),
-        )
-        cfg_card.add_widget(self.api_input)
-
-        grid = GridLayout(cols=3, spacing=dp(8), size_hint_y=None, height=dp(42))
-        self.start_id_input = StyledInput(text=saved_id, hint_text="Старт ID")
-        self.step_input = StyledInput(text="100", hint_text="Шаг")
-        self.interval_input = StyledInput(text="1.5", hint_text="Пауза (с)")
-        grid.add_widget(self.start_id_input)
-        grid.add_widget(self.step_input)
-        grid.add_widget(self.interval_input)
-        cfg_card.add_widget(grid)
-
-        self.lbl_hint = Label(
-            text="Укажите API URL и стартовый ID перед запуском",
-            font_size=dp(11),
-            color=COL_MUTED,
-            halign="left",
-            valign="middle",
-            size_hint_y=None,
-            height=dp(18),
-        )
-        self.lbl_hint.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
-        cfg_card.add_widget(self.lbl_hint)
-        self.add_widget(cfg_card)
-
-        # Кнопки управления
-        btn_row = BoxLayout(orientation="horizontal", spacing=dp(8), size_hint_y=None, height=dp(46))
-        self.btn_start = ActionButton(text="ЗАПУСК", fill_color=COL_SUCCESS, text_color=COL_BG)
-        self.btn_stop = ActionButton(text="СТОП", fill_color=COL_DANGER, text_color=COL_TEXT, disabled=True)
-        self.btn_clear = ActionButton(text="ОЧИСТИТЬ", fill_color=COL_CARD, text_color=COL_TEXT)
-        style_card(self.btn_clear, bg_color=COL_CARD, border_color=COL_BORDER, radius=12)
-
-        self.btn_start.bind(on_press=self.on_start)
-        self.btn_stop.bind(on_press=self.on_stop)
-        self.btn_clear.bind(on_press=self.on_clear)
-
-        btn_row.add_widget(self.btn_start)
-        btn_row.add_widget(self.btn_stop)
-        btn_row.add_widget(self.btn_clear)
-        self.add_widget(btn_row)
-
-        # Лента логов
-        log_card = BoxLayout(
-            orientation="vertical",
-            padding=[dp(10), dp(8), dp(10), dp(8)],
-            spacing=dp(4),
-            size_hint=(1, 1),
-        )
-        style_card(log_card, bg_color=COL_CARD, border_color=COL_BORDER, radius=14)
-        self.lbl_log_hdr = Label(
-            text="ЖУРНАЛ СКАНИРОВАНИЯ",
-            font_size=dp(11),
-            bold=True,
-            color=COL_MUTED,
-            halign="left",
-            valign="middle",
-            size_hint_y=None,
-            height=dp(18),
-        )
-        self.lbl_log_hdr.bind(size=lambda inst, sz: setattr(inst, "text_size", sz))
-        log_card.add_widget(self.lbl_log_hdr)
-
-        self.lbl_log = Label(
-            text="",
-            font_size=dp(12),
-            color=COL_TEXT,
-            size_hint_y=None,
-            halign="left",
-            valign="top",
-        )
-        self.lbl_log.bind(texture_size=self._sync_log_height)
-
-        scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
-        scroll.bind(width=self._sync_scroll_width)
-        scroll.add_widget(self.lbl_log)
-        log_card.add_widget(scroll)
-        self.add_widget(log_card)
-
-    def _sync_scroll_width(self, scroll, width):
-        self.lbl_log.text_size = (max(dp(120), width - dp(8)), None)
-
-    def _sync_log_height(self, _inst, value):
-        self.lbl_log.height = max(dp(60), value[1] + dp(12))
-
-    def _log(self, line: str) -> None:
-        lines = (self.lbl_log.text + "\n" + line).splitlines()[-150:] if self.lbl_log.text else [line]
-        self.lbl_log.text = "\n".join(lines)
-
-    def _set_badge(self, text: str, color):
-        self.badge.text = text
-        self.badge.color = color
-        if hasattr(self.badge, "_card_bd_col"):
-            self.badge._card_bd_col.rgba = color
-
-    def on_start(self, _btn) -> None:
-        url = self.api_input.text.strip()
-        if not (url.startswith("http://") or url.startswith("https://")):
-            self.lbl_hint.text = "Ошибка: укажите корректный HTTP(S) API URL"
-            self.lbl_hint.color = COL_DANGER
-            return
-        try:
-            start_id = int(self.start_id_input.text.strip())
-            step = int(self.step_input.text.strip())
-            interval = float(self.interval_input.text.strip())
-        except ValueError:
-            self.lbl_hint.text = "Ошибка: старт ID, шаг и пауза - только числа"
-            self.lbl_hint.color = COL_DANGER
-            return
-
-        self.lbl_hint.color = COL_MUTED
-        self.lbl_hint.text = f"Поиск вверх от {start_id} (шаг {step}, интервал {interval}с)"
-        self.btn_start.disabled = True
-        self.btn_stop.disabled = False
-        self._set_badge("LIVE", COL_SUCCESS)
-        self._log(f"[{datetime.now().strftime('%H:%M:%S')}] старт: ID={start_id}, шаг={step}")
-
-        self.scanner = LatestIDScanner(
-            api_url=url,
-            start_id=start_id,
-            step=step,
-            interval=interval,
-            on_hit=lambda ts, cid, st, info: Clock.schedule_once(
-                lambda dt: self._on_hit(ts, cid, st, info), 0
-            ),
-            on_log=lambda ts, msg: Clock.schedule_once(
-                lambda dt: self._log(f"[{ts}] {msg}"), 0
-            ),
-            on_err=lambda ts, err: Clock.schedule_once(
-                lambda dt: self._log(f"[{ts}] {err}"), 0
-            ),
-        )
-        self.scanner.start()
-
-    def on_stop(self, _btn) -> None:
-        if self.scanner:
-            self.scanner.stop()
-            self.scanner = None
-        self.btn_start.disabled = False
-        self.btn_stop.disabled = True
-        self._set_badge("STOP", COL_DANGER)
-        self.lbl_hint.text = "Сканирование остановлено"
-        self._log(f"[{datetime.now().strftime('%H:%M:%S')}] стоп")
-
-    def on_clear(self, _btn) -> None:
-        self.lbl_log.text = ""
-
-    def _on_hit(self, ts: str, cid: int, step: int, info: str) -> None:
-        self.lbl_latest.text = str(cid)
-        self.start_id_input.text = str(cid)
-        self._log(f"[{ts}] HIT ID={cid} (шаг={step}) -> {info}")
+                self.wm.removeView(self.root)
+            except Exception:
+                pass
+            self.root = None
+            self.panel_scroll = None
+            self.is_open = False
 
 
-class MeridianMobileApp(App):
+class MeridianStandoffApp(App):
+    TARGET_PACKAGE = "com.axlebolt.standoff2"
+
     def build(self):
-        self.title = "SO2 ID Scanner"
-        Window.clearcolor = COL_BG
-        return MobileScannerMenu()
+        self.cfg = ModuleConfig()
+        self.engine = RuntimeEngine(self.cfg)
+        self.overlay = None
 
-    def on_stop(self):
-        if hasattr(self.root, "scanner") and self.root.scanner:
-            self.root.scanner.stop()
+        root = BoxLayout(orientation="vertical", padding=40, spacing=20)
+        self.status_lbl = Label(text="TARGET: com.axlebolt.standoff2", size_hint_y=None, height=60)
+        load_btn = Button(text="LOAD", font_size="22sp", size_hint_y=None, height=120)
+        load_btn.bind(on_release=self.on_load)
+
+        root.add_widget(self.status_lbl)
+        root.add_widget(load_btn)
+        return root
+
+    def on_load(self, *_) -> None:
+        activity = PythonActivity.mActivity
+        if BuildVERSION.SDK_INT >= 23 and not Settings.canDrawOverlays(activity):
+            uri = Uri.parse(f"package:{activity.getPackageName()}")
+            intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, uri)
+            activity.startActivity(intent)
+            self.status_lbl.text = "GRANT OVERLAY PERMISSION -> TAP LOAD"
+            return
+
+        if self.overlay is None:
+            self.overlay = FloatingOverlayMenu(activity, self.cfg, self.engine)
+        self.overlay.show()
+
+        launch_intent = activity.getPackageManager().getLaunchIntentForPackage(self.TARGET_PACKAGE)
+        if launch_intent is not None:
+            launch_intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            activity.startActivity(launch_intent)
+        else:
+            self.status_lbl.text = f"PACKAGE NOT FOUND: {self.TARGET_PACKAGE}"
+
+    def on_stop(self) -> None:
+        if self.overlay is not None:
+            self.overlay.hide()
 
 
 if __name__ == "__main__":
-    MeridianMobileApp().run()
+    MeridianStandoffApp().run()
