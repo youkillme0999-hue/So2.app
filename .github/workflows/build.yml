@@ -37,8 +37,8 @@ jobs:
         if: failure()
         run: |
           echo "=== ERROR LINES ==="
-          grep -n -i -E "error|failed|not found|no such" build.log | tail -30
-          echo "=== LAST LINES BEFORE BUILDOZER MESSAGE ==="
+          grep -n -E "error:|Error:|FAILED|fatal|Traceback|No such file|not found" build.log | grep -v Werror | tail -30
+          echo "=== LAST LINES ==="
           tail -n 60 build.log | head -n 40
       - uses: actions/upload-artifact@v4
         with:
