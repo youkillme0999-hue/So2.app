@@ -23,9 +23,14 @@ jobs:
       - name: Prepare SDK
         run: |
           buildozer android debug || true
-          SDKM=$(find ~/.buildozer -name sdkmanager -type f | head -1)
-          yes | $SDKM --licenses || true
-          $SDKM "build-tools;34.0.0"
+          SDKROOT=$HOME/.buildozer/android/platform/android-sdk
+          RUNNER_SDK=/usr/local/lib/android/sdk
+          ls $RUNNER_SDK/build-tools $RUNNER_SDK/platforms
+          mkdir -p $SDKROOT/build-tools $SDKROOT/platforms
+          cp -r $RUNNER_SDK/build-tools/34.0.0 $SDKROOT/build-tools/
+          cp -r $RUNNER_SDK/platforms/android-33 $SDKROOT/platforms/
+          cp -r $RUNNER_SDK/licenses $SDKROOT/ || true
+          ls $SDKROOT/build-tools $SDKROOT/platforms
       - name: Build
         run: buildozer -v android debug
       - uses: actions/upload-artifact@v4
