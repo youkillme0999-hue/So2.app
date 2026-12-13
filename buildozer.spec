@@ -11,7 +11,7 @@ fullscreen = 0
 
 # Requests needs Android's INTERNET permission.
 android.permissions = INTERNET
-android.api = 33
+android.api = 34
 android.minapi = 23
 android.ndk_api = 23
 android.archs = arm64-v8a
