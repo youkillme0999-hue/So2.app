@@ -28,7 +28,7 @@ jobs:
           ls $RUNNER_SDK/build-tools $RUNNER_SDK/platforms
           mkdir -p $SDKROOT/build-tools $SDKROOT/platforms
           cp -r $RUNNER_SDK/build-tools/34.0.0 $SDKROOT/build-tools/
-          cp -r $RUNNER_SDK/platforms/android-33 $SDKROOT/platforms/
+          cp -r $RUNNER_SDK/platforms/android-34 $SDKROOT/platforms/
           cp -r $RUNNER_SDK/licenses $SDKROOT/ || true
           ls $SDKROOT/build-tools $SDKROOT/platforms
       - name: Build
