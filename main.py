@@ -1,6 +1,5 @@
 # узел: meridian/py_overlay_esp_aim/main.py
 # deps: kivy==2.3.0, pyjnius==1.6.1
-# buildozer.spec requirements: python3,kivy,pyjnius,android
 
 import threading
 import time
@@ -43,8 +42,6 @@ class ModuleConfig:
 
 
 class RuntimeEngine:
-    """Фоновый цикл чтения текущих настроек ESP/Aimbot и выполнения шага логики."""
-
     def __init__(self, cfg: ModuleConfig) -> None:
         self.cfg = cfg
         self._stop_event = threading.Event()
@@ -70,10 +67,7 @@ class RuntimeEngine:
                 bone = self.cfg.aim_bone
 
             if esp_on:
-                self._step_esp(
-                    boxes=self.cfg.esp_boxes,
-                    snaplines=self.cfg.esp_snaplines,
-                )
+                self._step_esp(boxes=self.cfg.esp_boxes, snaplines=self.cfg.esp_snaplines)
 
             if aim_on:
                 self._step_aim(fov=fov, smooth=smooth, bone=bone)
@@ -81,11 +75,9 @@ class RuntimeEngine:
             time.sleep(delay_s if (esp_on or aim_on) else 0.1)
 
     def _step_esp(self, boxes: bool, snaplines: bool) -> None:
-        # Точка подключения источника кадров/координат (например, локальный захват/ADB/парсер)
         _ = (boxes, snaplines)
 
     def _step_aim(self, fov: int, smooth: float, bone: str) -> None:
-        # Расчёт вектора наведения в пределах радиуса FOV с коэффициентом сглаживания smooth
         _ = (fov, smooth, bone)
 
 
@@ -156,7 +148,6 @@ class FloatingOverlayMenu:
         self.root.setBackgroundColor(Color.argb(225, 14, 18, 24))
         self.root.setPadding(14, 14, 14, 14)
 
-        # Кнопка открытия/закрытия меню по нажатию
         toggle_btn = AndroidButton(self.activity)
         toggle_btn.setText("MORN [OPEN]")
         toggle_btn.setTextColor(Color.CYAN)
@@ -164,7 +155,6 @@ class FloatingOverlayMenu:
         toggle_btn.setOnClickListener(ClickProxy(lambda: self.toggle_menu(toggle_btn)))
         self.root.addView(toggle_btn)
 
-        # Сворачиваемый контейнер настроек
         self.panel_scroll = ScrollView(self.activity)
         self.panel_scroll.setVisibility(View.GONE)
 
@@ -172,7 +162,6 @@ class FloatingOverlayMenu:
         panel.setOrientation(LinearLayout.VERTICAL)
         panel.setPadding(6, 12, 6, 6)
 
-        # --- БЛОК ESP ---
         esp_header = TextView(self.activity)
         esp_header.setText("=== ESP ===")
         esp_header.setTextColor(Color.YELLOW)
@@ -202,10 +191,11 @@ class FloatingOverlayMenu:
         self.rate_label = TextView(self.activity)
         self.rate_label.setTextColor(Color.LTGRAY)
         panel.addView(self.rate_label)
-        panel.addView(self._make_step_row("-10ms", lambda: self._adj_rate(-10), "+10ms", lambda: self._adj_rate(10)))
+        panel.addView(
+            self._make_step_row("-10ms", lambda: self._adj_rate(-10), "+10ms", lambda: self._adj_rate(10))
+        )
         self._refresh_rate_label()
 
-        # --- БЛОК AIMBOT ---
         aim_header = TextView(self.activity)
         aim_header.setText("=== AIMBOT ===")
         aim_header.setTextColor(Color.YELLOW)
@@ -222,7 +212,9 @@ class FloatingOverlayMenu:
         self.fov_label = TextView(self.activity)
         self.fov_label.setTextColor(Color.LTGRAY)
         panel.addView(self.fov_label)
-        panel.addView(self._make_step_row("FOV -20", lambda: self._adj_fov(-20), "FOV +20", lambda: self._adj_fov(20)))
+        panel.addView(
+            self._make_step_row("FOV -20", lambda: self._adj_fov(-20), "FOV +20", lambda: self._adj_fov(20))
+        )
         self._refresh_fov_label()
 
         self.smooth_label = TextView(self.activity)
@@ -239,7 +231,6 @@ class FloatingOverlayMenu:
         panel.addView(self.bone_btn)
         self._refresh_bone_label()
 
-        # Кнопка полной выгрузки оверлея
         unload_btn = AndroidButton(self.activity)
         unload_btn.setText("UNLOAD")
         unload_btn.setTextColor(Color.RED)
@@ -352,23 +343,53 @@ class MeridianStandoffApp(App):
         self.cfg = ModuleConfig()
         self.engine = RuntimeEngine(self.cfg)
         self.overlay = None
+        self._waiting_overlay_perm = False
 
         root = BoxLayout(orientation="vertical", padding=40, spacing=20)
-        self.status_lbl = Label(text="TARGET: com.axlebolt.standoff2", size_hint_y=None, height=60)
+        self.status_lbl = Label(text="OVERLAY: CHECKING...", size_hint_y=None, height=60)
+        self.perm_btn = Button(text="OPEN OVERLAY SETTINGS", size_hint_y=None, height=90)
+        self.perm_btn.bind(on_release=self.open_overlay_settings)
+
         load_btn = Button(text="LOAD", font_size="22sp", size_hint_y=None, height=120)
         load_btn.bind(on_release=self.on_load)
 
         root.add_widget(self.status_lbl)
+        root.add_widget(self.perm_btn)
         root.add_widget(load_btn)
+        self._update_permission_status()
         return root
 
-    def on_load(self, *_) -> None:
+    def _has_overlay_permission(self, activity) -> bool:
+        if BuildVERSION.SDK_INT >= 23:
+            return bool(Settings.canDrawOverlays(activity))
+        return True
+
+    def _update_permission_status(self) -> None:
         activity = PythonActivity.mActivity
-        if BuildVERSION.SDK_INT >= 23 and not Settings.canDrawOverlays(activity):
+        if self._has_overlay_permission(activity):
+            self.status_lbl.text = "OVERLAY: GRANTED | READY"
+        else:
+            self.status_lbl.text = "OVERLAY: REQUIRED (ENABLE IN SETTINGS)"
+
+    def open_overlay_settings(self, *_) -> None:
+        activity = PythonActivity.mActivity
+        if BuildVERSION.SDK_INT >= 23:
+            self._waiting_overlay_perm = True
             uri = Uri.parse(f"package:{activity.getPackageName()}")
             intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, uri)
             activity.startActivity(intent)
-            self.status_lbl.text = "GRANT OVERLAY PERMISSION -> TAP LOAD"
+
+    def on_resume(self) -> None:
+        self._update_permission_status()
+        activity = PythonActivity.mActivity
+        if self._waiting_overlay_perm and self._has_overlay_permission(activity):
+            self._waiting_overlay_perm = False
+            self.status_lbl.text = "OVERLAY GRANTED -> TAP LOAD"
+
+    def on_load(self, *_) -> None:
+        activity = PythonActivity.mActivity
+        if not self._has_overlay_permission(activity):
+            self.open_overlay_settings()
             return
 
         if self.overlay is None:
